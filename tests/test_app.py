@@ -50,6 +50,7 @@ async def test_clients_sleep_through_flood_waits_up_to_configured_threshold(
         api_id=1,
         api_hash="hash",
         bot_token="token",
+        proxy={"proxy_type": "socks5", "addr": "127.0.0.1", "port": 7897},
         max_file_bytes=1024,
         media_dir=Path(tmp_path / "media"),
         allowed_user_ids=frozenset({1}),
@@ -59,6 +60,9 @@ async def test_clients_sleep_through_flood_waits_up_to_configured_threshold(
     await app.run(settings)
 
     assert len(created_clients) == 2
+    assert all(
+        client.options["proxy"] == settings.proxy for client in created_clients
+    )
     assert all(
         client.options["flood_sleep_threshold"]
         == app.FLOOD_SLEEP_THRESHOLD_SECONDS

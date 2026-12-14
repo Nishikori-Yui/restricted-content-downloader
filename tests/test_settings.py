@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tg_downloader.settings import ConfigurationError, Settings
+from tg_downloader.settings import ConfigurationError, Settings, parse_proxy_url
 
 
 def _clear_settings(monkeypatch):
@@ -15,6 +15,7 @@ def _clear_settings(monkeypatch):
         "TG_MAX_BATCH",
         "TG_MAX_FILE_BYTES",
         "TG_MEDIA_DIR",
+        "TG_PROXY_URL",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -64,3 +65,39 @@ def test_settings_rejects_invalid_bot_token(tmp_path: Path, monkeypatch):
     )
     with pytest.raises(ConfigurationError, match="TG_BOT_TOKEN"):
         Settings.from_environment(env_file)
+
+
+@pytest.mark.parametrize(
+    ("value", "proxy_type"),
+    [
+        ("socks5://127.0.0.1:7897", "socks5"),
+        ("socks5h://127.0.0.1:7897", "socks5"),
+        ("http://127.0.0.1:7899", "http"),
+        ("socks4://proxy.local:1080", "socks4"),
+    ],
+)
+def test_parses_supported_proxy_schemes(value, proxy_type):
+    proxy = parse_proxy_url(value)
+
+    assert proxy["proxy_type"] == proxy_type
+    assert proxy["rdns"] is True
+
+
+def test_parses_proxy_authentication():
+    proxy = parse_proxy_url("socks5://user:p%40ss@127.0.0.1:7898")
+
+    assert proxy["username"] == "user"
+    assert proxy["password"] == "p@ss"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["https://127.0.0.1:7898", "socks5://127.0.0.1", "socks5://proxy:99999"],
+)
+def test_rejects_invalid_proxy_urls(value):
+    with pytest.raises(ConfigurationError, match="TG_PROXY_URL"):
+        parse_proxy_url(value)
+
+
+def test_empty_proxy_url_disables_proxy():
+    assert parse_proxy_url("") is None
