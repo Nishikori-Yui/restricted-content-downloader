@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from dotenv import load_dotenv
 
@@ -22,6 +23,7 @@ class Settings:
     max_batch: int = 500
     max_file_bytes: int = 2 * 1024 * 1024 * 1024
     media_dir: Path = Path("downloads")
+    proxy: dict[str, str | int | bool] | None = None
 
     @classmethod
     def from_environment(cls, env_file: Path | None = None) -> Settings:
@@ -59,6 +61,7 @@ class Settings:
         ).expanduser()
         if media_dir.name in {"", ".", ".."}:
             raise ConfigurationError("TG_MEDIA_DIR must name a directory")
+        proxy = parse_proxy_url(os.getenv("TG_PROXY_URL", ""))
         return cls(
             api_id=api_id,
             api_hash=api_hash,
@@ -68,7 +71,43 @@ class Settings:
             max_batch=max_batch,
             max_file_bytes=max_file_bytes,
             media_dir=media_dir,
+            proxy=proxy,
         )
+
+
+def parse_proxy_url(value: str) -> dict[str, str | int | bool] | None:
+    value = value.strip()
+    if not value:
+        return None
+
+    try:
+        parsed = urlsplit(value)
+        scheme = parsed.scheme.casefold()
+        if scheme == "socks5h":
+            scheme = "socks5"
+        if scheme not in {"socks5", "socks4", "http"}:
+            raise ValueError
+        if not parsed.hostname or parsed.port is None:
+            raise ValueError
+        if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise ValueError
+    except ValueError as exc:
+        raise ConfigurationError(
+            "TG_PROXY_URL must use socks5://, socks5h://, socks4://, or "
+            "http:// with a hostname and port"
+        ) from exc
+
+    proxy: dict[str, str | int | bool] = {
+        "proxy_type": scheme,
+        "addr": parsed.hostname,
+        "port": parsed.port,
+        "rdns": True,
+    }
+    if parsed.username is not None:
+        proxy["username"] = unquote(parsed.username)
+    if parsed.password is not None:
+        proxy["password"] = unquote(parsed.password)
+    return proxy
 
 
 def _required(name: str) -> str:

@@ -45,11 +45,14 @@ Set the values in `.env`:
 | `TG_BOT_TOKEN` | Token created with @BotFather |
 | `TG_ALLOWED_USER_IDS` | Comma-separated Telegram user IDs permitted to use the bot |
 | `TG_USER_SESSION` | Telethon `StringSession` for the owner user account |
+| `TG_PROXY_URL` | Optional Telegram proxy URL. Supports `socks5://`, `socks5h://`, `socks4://`, and `http://`. For a local Clash mixed port, use a SOCKS URL such as `socks5://127.0.0.1:7897`. |
 | `TG_MAX_FILE_BYTES` | Per-file size limit in bytes; defaults to 2 GiB |
 | `TG_MAX_BATCH` | Maximum number of IDs in a `/bdl` batch; defaults to 500 |
 | `TG_MEDIA_DIR` | Persistent downloaded-media cache directory; defaults to `downloads` |
 
 Keep `.env` and the user session private. `.env` is excluded by `.gitignore`; `.env.example` is safe to commit and contains placeholders.
+
+Set `TG_PROXY_URL` in `.env` when Telegram connections should use a local Clash proxy without enabling TUN or a system-wide proxy. The same setting is used when generating a user session.
 
 Create a user session interactively with uv:
 
