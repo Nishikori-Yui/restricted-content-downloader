@@ -28,14 +28,14 @@ LOGGER = logging.getLogger(__name__)
 BATCH_FETCH_SIZE = 100
 
 START_TEXT = (
-    "Hi! Send one or more Telegram post URLs, or use `/dl <URL ...>` to copy their text or media. "
+    "Hi! Send one or more Telegram post URLs, or use `/dl` followed by the links to copy their text or media. "
     "The source must be available to the account session configured by the owner."
 )
 HELP_TEXT = (
     "Download posts\n"
-    "`/dl` <URL ...> downloads each Telegram post link you include as a separate post, in link order. "
+    "`/dl` followed by one or more post links downloads each as a separate post, in link order. "
     "You can also reply to a message containing a post link and send `/dl`.\n"
-    "`/bdl` <first URL> <last URL> downloads every post between two IDs in the same chat, up to {max_batch} posts.\n"
+    "`/bdl` downloads posts between the first and last links you provide from the same chat, up to {max_batch} posts.\n"
     "You can also send one or more post links without a command.\n\n"
     "Transfers\n"
     "`/status` shows active transfers in this chat.\n"
@@ -165,7 +165,7 @@ class BotRouter:
                     if forwarded:
                         self._schedule(event, self._copy_one(event, forwarded))
                         return
-        await event.reply("Usage: `/dl <Telegram post URL ...>`")
+        await event.reply("Usage: `/dl` followed by one or more post links.")
 
     def _schedule_links(self, event, links):
         previous = None
@@ -191,7 +191,9 @@ class BotRouter:
                 if candidate not in links:
                     links.append(candidate)
         if len(links) != 2:
-            await event.reply("Usage: `/bdl <first post URL> <last post URL>`")
+            await event.reply(
+                "Usage: `/bdl` followed by the first and last post links."
+            )
             return
         try:
             first = parse_post_link(links[0])

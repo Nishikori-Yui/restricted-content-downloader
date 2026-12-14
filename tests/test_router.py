@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from telethon.extensions import markdown
 from telethon.tl import types
 
 from tg_downloader.router import HELP_TEXT, BotRouter
@@ -10,19 +11,29 @@ from tg_downloader.router import HELP_TEXT, BotRouter
 def test_help_explains_link_lists_and_id_ranges_separately():
     help_text = HELP_TEXT.format(max_batch=500)
 
-    assert "`/dl` <URL ...>" in help_text
+    assert "`/dl` followed by one or more post links" in help_text
     assert "in link order" in help_text
-    assert "`/bdl` <first URL> <last URL>" in help_text
+    assert "`/bdl` downloads posts between the first and last links" in help_text
+    assert "<first URL>" not in help_text
+    assert "<last URL>" not in help_text
     assert "up to 500 posts" in help_text
     assert "`/cancel` stops transfers in this chat" in help_text
     assert "`/killall` stops transfers across all chats" in help_text
 
 
 def test_help_formats_command_without_usage_placeholder_as_inline_code():
-    text = "🌙 " + HELP_TEXT.format(max_batch=500)
-    assert "`/dl` <URL ...>" in text
-    assert "send `/dl`." in text
-    assert "`/bdl` <first URL> <last URL>" in text
+    text, entities = markdown.parse("🌙 " + HELP_TEXT.format(max_batch=500))
+    encoded = text.encode("utf-16-le")
+    spans = [
+        encoded[entity.offset * 2:(entity.offset + entity.length) * 2].decode("utf-16-le")
+        for entity in entities
+    ]
+    assert all(isinstance(entity, types.MessageEntityCode) for entity in entities)
+    assert spans[:3] == ["/dl", "/dl", "/bdl"]
+    assert spans[-1] == "/cleanup"
+    assert "<URL ...>" not in text
+    assert "<first URL>" not in text
+    assert "<last URL>" not in text
 
 
 @pytest.mark.asyncio
@@ -43,7 +54,7 @@ async def test_help_reply_uses_markdown_code_for_commands_without_command_entiti
     await router.handle(Event())
 
     text, kwargs = replies[0]
-    assert "`/dl` <URL ...>" in text
+    assert "`/dl` followed by one or more post links" in text
     assert "formatting_entities" not in kwargs
     assert "parse_mode" not in kwargs
     assert kwargs["link_preview"] is False
