@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import re
 import shutil
 import uuid
@@ -17,6 +18,51 @@ from .links import PostLink
 LOGGER = logging.getLogger(__name__)
 MANIFEST_NAME = "manifest.json"
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+MIME_EXTENSIONS = {
+    "audio/aac": ".aac",
+    "audio/flac": ".flac",
+    "audio/m4a": ".m4a",
+    "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/opus": ".opus",
+    "audio/wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/x-flac": ".flac",
+    "audio/x-m4a": ".m4a",
+    "audio/x-wav": ".wav",
+    "application/gzip": ".gz",
+    "application/json": ".json",
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": (
+        ".pptx"
+    ),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": (
+        ".docx"
+    ),
+    "application/zip": ".zip",
+    "application/x-7z-compressed": ".7z",
+    "application/x-rar-compressed": ".rar",
+    "application/x-tar": ".tar",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/svg+xml": ".svg",
+    "image/webp": ".webp",
+    "text/csv": ".csv",
+    "text/plain": ".txt",
+    "text/xml": ".xml",
+    "video/3gpp": ".3gp",
+    "video/avi": ".avi",
+    "video/mp4": ".mp4",
+    "video/mpeg": ".mpeg",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
+}
 
 
 class TransferError(RuntimeError):
@@ -250,7 +296,8 @@ class PostCopier:
                 raise TransferError(
                     f"A file is larger than the configured limit of {self.max_file_bytes} bytes."
                 )
-            target = staging / f"{index:03d}_{self._safe_filename(local_path.name)}"
+            filename = self._media_filename(source, local_path.name)
+            target = staging / f"{index:03d}_{filename}"
             if local_path != target:
                 local_path.rename(target)
             downloaded.append(target)
@@ -311,6 +358,51 @@ class PostCopier:
         name = Path(name or "media").name
         cleaned = SAFE_NAME.sub("_", name).strip("._")
         return cleaned[:180] or "media"
+
+    @classmethod
+    def _media_filename(cls, source, name):
+        """Return a safe filename with the source MIME extension."""
+        filename = cls._safe_filename(name)
+        media_file = getattr(source, "file", None)
+        mime_type = (getattr(media_file, "mime_type", "") or "").split(";", 1)[
+            0
+        ].strip().casefold()
+        if not mime_type or mime_type == "application/octet-stream":
+            return filename
+
+        extension = cls._mime_extension(mime_type)
+        if not extension:
+            return filename
+
+        stem, current_extension = Path(filename).stem, Path(filename).suffix
+        if current_extension.casefold() == extension.casefold():
+            return filename
+        if current_extension and (
+            mimetypes.guess_type(filename, strict=False)[0] or ""
+        ).casefold() == mime_type:
+            return filename
+        if not current_extension:
+            marker_extensions = {
+                extension,
+                *(mimetypes.guess_all_extensions(mime_type, strict=False) or []),
+            }
+            for marker_extension in sorted(
+                marker_extensions, key=len, reverse=True
+            ):
+                suffix_marker = f"_{marker_extension[1:]}".casefold()
+                if len(stem) > len(suffix_marker) and stem.casefold().endswith(
+                    suffix_marker
+                ):
+                    stem = stem[: -len(suffix_marker)]
+                    break
+        return f"{stem}{extension}"
+
+    @staticmethod
+    def _mime_extension(mime_type):
+        extension = MIME_EXTENSIONS.get(mime_type)
+        if extension:
+            return extension
+        return mimetypes.guess_extension(mime_type, strict=False)
 
     def _cache_dir(self, peer, sources):
         try:
@@ -381,7 +473,25 @@ class PostCopier:
                 if entry.get("media_id", "") != expected_media_id:
                     return None
                 paths.append(path)
-            return paths
+
+            migrated_paths = []
+            for source, path, entry in zip(sources, paths, entries):
+                normalized_name = self._media_filename(source, path.name)
+                if normalized_name == path.name:
+                    migrated_paths.append(path)
+                    continue
+                migrated_path = cache_dir / normalized_name
+                if migrated_path.exists():
+                    return None
+                migrated_paths.append(migrated_path)
+
+            if migrated_paths != paths:
+                for path, migrated_path, entry in zip(paths, migrated_paths, entries):
+                    if path != migrated_path:
+                        path.rename(migrated_path)
+                        entry["name"] = migrated_path.name
+                self._write_manifest(manifest_path, manifest)
+            return migrated_paths
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
             return None
 
