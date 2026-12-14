@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import types
 
+from tg_downloader.router import BotRouter
 from tg_downloader.transfers import PostCopier
 
 
@@ -14,7 +15,7 @@ class Reader:
 
     async def download_media(self, source, *, file, progress_callback=None):
         self.downloads += 1
-        path = Path(file) / source.file.name
+        path = Path(file) / (source.file.name or source.file.title or "media")
         path.write_bytes(b"media-data")
         if progress_callback:
             await progress_callback(len(b"media-data"), len(b"media-data"))
@@ -25,6 +26,7 @@ class Sender:
     def __init__(self):
         self.sends = 0
         self.calls = []
+        self.uploads = []
 
     async def send_file(self, *args, **kwargs):
         self.sends += 1
@@ -33,6 +35,7 @@ class Sender:
     async def upload_file(
         self, file, *, file_size, file_name, progress_callback=None
     ):
+        self.uploads.append(file_name)
         if progress_callback:
             await progress_callback(file_size, file_size)
         return SimpleNamespace(name=file_name)
@@ -130,8 +133,43 @@ async def test_media_cache_uses_mime_extension_instead_of_filename_suffix(tmp_pa
 
     await copier.copy(source, SimpleNamespace(id=123), 1000, 1)
 
-    assert sender.calls[0][0][1].file.name == "001_song.mp3"
+    assert sender.calls[0][0][1].file.name == "song.mp3"
     assert (tmp_path / "123" / f"{42:020d}" / "001_song.mp3").is_file()
+
+
+@pytest.mark.asyncio
+async def test_audio_title_is_uploaded_with_extension_and_source_caption(tmp_path):
+    reader = Reader()
+    sender = Sender()
+    copier = PostCopier(reader, sender, max_file_bytes=1024, media_dir=tmp_path)
+    source = SimpleNamespace(
+        id=42,
+        grouped_id=None,
+        message="Audio caption",
+        entities=None,
+        file=SimpleNamespace(
+            size=10,
+            id=99,
+            name=None,
+            title="A descriptive recording",
+            mime_type="audio/mpeg",
+        ),
+    )
+    source_url = "https://t.me/example_source/100"
+
+    await copier.copy(
+        source,
+        SimpleNamespace(id=123),
+        1000,
+        1,
+        source_url=source_url,
+    )
+
+    assert sender.uploads == ["A descriptive recording.mp3"]
+    assert sender.calls[0][1]["caption"] == (
+        f"Audio caption\n\nSource: {source_url}"
+    )
+    assert (tmp_path / "123" / f"{42:020d}" / "001_A descriptive recording.mp3").is_file()
 
 
 @pytest.mark.asyncio
@@ -225,6 +263,79 @@ async def test_next_file_download_overlaps_previous_file_upload(tmp_path):
     sent_files = sender.calls[0][0][1]
     assert isinstance(sent_files, list)
     assert len(sent_files) == 2
+
+
+@pytest.mark.asyncio
+async def test_link_send_waits_for_previous_link_without_blocking_preparation(tmp_path):
+    first_prepared = asyncio.Event()
+    allow_first_send = asyncio.Event()
+    second_prepared = asyncio.Event()
+    sent = []
+
+    class OrderedCopier(PostCopier):
+        async def fetch(self, _link):
+            return SimpleNamespace(id=123), SimpleNamespace(
+                id=10,
+                grouped_id=None,
+                message="caption",
+                entities=None,
+                file=SimpleNamespace(size=10, id=99, name="sample.jpg"),
+            )
+
+        async def copy(
+            self,
+            post,
+            peer,
+            destination,
+            reply_to,
+            *,
+            source_url=None,
+            before_send=None,
+            **_kwargs,
+        ):
+            first_link = source_url.endswith("/10")
+            if first_link:
+                first_prepared.set()
+            else:
+                await first_prepared.wait()
+                second_prepared.set()
+            if before_send:
+                if first_link:
+                    await allow_first_send.wait()
+                await before_send()
+            sent.append(source_url)
+            return SimpleNamespace(posts=1, files=1, cache_hit=False)
+
+    copier = OrderedCopier(Reader(), Sender(), max_file_bytes=1024, media_dir=tmp_path)
+    router = BotRouter(SimpleNamespace(), copier, {123}, max_batch=500)
+
+    class Status:
+        async def edit(self, *_args, **_kwargs):
+            pass
+
+    class Event:
+        chat_id = 123
+        id = 1
+
+        async def reply(self, *_args, **_kwargs):
+            return Status()
+
+    event = Event()
+    router._schedule_links(
+        event,
+        ["https://t.me/example_source/10", "https://t.me/example_source/20"],
+    )
+    await asyncio.wait_for(second_prepared.wait(), timeout=1)
+    assert sent == ["https://t.me/example_source/10"]
+
+    allow_first_send.set()
+    while len(sent) < 2:
+        await asyncio.sleep(0)
+
+    assert sent == [
+        "https://t.me/example_source/10",
+        "https://t.me/example_source/20",
+    ]
 
 
 def test_album_groups_keep_compatible_media_together():

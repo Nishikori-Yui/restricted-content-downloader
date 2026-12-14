@@ -149,8 +149,18 @@ class BotRouter:
         await event.reply("Usage: `/dl <Telegram post URL ...>`")
 
     def _schedule_links(self, event, links):
-        for link in links:
-            self._schedule(event, self._copy_one(event, link))
+        previous = None
+        for index, link in enumerate(links, 1):
+            completed = asyncio.Event()
+            task = self._schedule(
+                event,
+                self._copy_one(
+                    event, link, previous=previous, ordinal=(index, len(links))
+                ),
+            )
+            if task is not None:
+                task.add_done_callback(lambda _task, done=completed: done.set())
+            previous = completed
 
     async def _start_batch(self, event, argument_text):
         links = find_post_links(argument_text)
@@ -203,15 +213,17 @@ class BotRouter:
                 )
 
         task.add_done_callback(finished)
+        return task
 
-    async def _copy_one(self, event, url):
-        status = await event.reply("Preparing source link…")
+    async def _copy_one(self, event, url, *, previous=None, ordinal=None):
+        label = f"({ordinal[0]}/{ordinal[1]}) " if ordinal else ""
+        status = await event.reply(label + "Preparing source link…")
         header = "Source: provided post link\n"
         phase = "Source lookup"
         try:
             link = parse_post_link(url) if isinstance(url, str) else url
             source_url = self._post_url(link)
-            header = f"Source: {source_url}\n"
+            header = f"{label}Source: {source_url}\n"
             await status.edit(
                 header + "Looking up the post…", link_preview=False, parse_mode=None
             )
@@ -226,6 +238,8 @@ class BotRouter:
                 event.chat_id,
                 event.id,
                 progress=self._progress_reporter(status, prefix=source_url),
+                source_url=source_url,
+                before_send=previous.wait if previous is not None else None,
             )
             files = f" · {result.files} file(s)" if result.files else ""
             cache = " · used cache" if result.cache_hit else ""
@@ -333,6 +347,7 @@ class BotRouter:
                     peer,
                     event.chat_id,
                     event.id,
+                    source_url=self._post_url(PostLink(first.peer, message_id)),
                     progress=self._progress_reporter(
                         progress_message,
                         prefix=self._post_url(PostLink(first.peer, message_id)),

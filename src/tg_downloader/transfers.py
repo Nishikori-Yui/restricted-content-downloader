@@ -21,7 +21,7 @@ from .links import PostLink
 
 LOGGER = logging.getLogger(__name__)
 MANIFEST_NAME = "manifest.json"
-SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+SAFE_NAME = re.compile(r'[\x00-\x1f\x7f<>:"/\\|?*]+')
 MIME_EXTENSIONS = {
     "audio/aac": ".aac",
     "audio/flac": ".flac",
@@ -143,23 +143,26 @@ class PostCopier:
         }
 
     async def copy(
-        self, post, peer, destination, reply_to: int, *, progress=None
+        self, post, peer, destination, reply_to: int, *, progress=None,
+        source_url=None, before_send=None,
     ) -> CopyResult:
-        async with self._slots:
-            if post is None or getattr(post, "empty", False):
-                raise TransferError("The post is unavailable to the owner account.")
-            if getattr(post, "grouped_id", None):
-                sources = await self._album_members(peer, post)
-            else:
-                sources = [post]
-            media_sources = [item for item in sources if getattr(item, "file", None)]
-            if not media_sources:
-                await self._copy_text(sources[0], destination, reply_to)
-                return CopyResult(posts=1)
-            files, cache_hit = await self._copy_media(
-                sources, peer, destination, reply_to, progress
-            )
-            return CopyResult(posts=1, files=files, cache_hit=cache_hit)
+        if post is None or getattr(post, "empty", False):
+            raise TransferError("The post is unavailable to the owner account.")
+        if getattr(post, "grouped_id", None):
+            sources = await self._album_members(peer, post)
+        else:
+            sources = [post]
+        media_sources = [item for item in sources if getattr(item, "file", None)]
+        if not media_sources:
+            if before_send:
+                await before_send()
+            await self._copy_text(sources[0], destination, reply_to, source_url)
+            return CopyResult(posts=1)
+        files, cache_hit = await self._copy_media(
+            sources, peer, destination, reply_to, progress,
+            source_url=source_url, before_send=before_send,
+        )
+        return CopyResult(posts=1, files=files, cache_hit=cache_hit)
 
     async def _album_members(self, peer, post):
         start = max(1, post.id - 10)
@@ -179,26 +182,40 @@ class PostCopier:
             )
         return same_group
 
-    async def _copy_text(self, source, destination, reply_to):
+    async def _copy_text(self, source, destination, reply_to, source_url=None):
         body = getattr(source, "message", None) or ""
         if not body:
             raise TransferError("This post has no text or downloadable media.")
+        if source_url:
+            body += f"\n\nSource: {source_url}"
         await self.sender.send_message(
             destination,
             body,
             formatting_entities=getattr(source, "entities", None) or None,
             link_preview=False,
             reply_to=reply_to,
+            parse_mode=None,
         )
 
-    async def _copy_media(self, sources, peer, destination, reply_to, progress):
+    async def _copy_media(
+        self, sources, peer, destination, reply_to, progress, *,
+        source_url=None, before_send=None,
+    ):
         media_sources = [source for source in sources if getattr(source, "file", None)]
         cache_dir = self._cache_dir(peer, media_sources)
         lock = self._cache_locks.setdefault(str(cache_dir.resolve()), asyncio.Lock())
-        async with lock:
-            return await self._transfer_media(
+        async with lock, self._slots:
+            files, cache_hit, uploaded = await self._transfer_media(
                 media_sources, peer, destination, reply_to, progress
             )
+        if before_send:
+            if progress:
+                await progress("Ready · waiting for earlier links to finish…", 0, 0)
+            await before_send()
+        await self._send_uploaded_media(
+            uploaded, media_sources, destination, reply_to, progress, source_url
+        )
+        return files, cache_hit
 
     async def _transfer_media(self, sources, peer, destination, reply_to, progress):
         sizes = [self._known_size(source) for source in sources]
@@ -215,10 +232,7 @@ class PostCopier:
                 _, uploaded = await self._prepare_media(
                     sources, cache_dir, destination, progress, paths=cached
                 )
-                await self._send_uploaded_media(
-                    uploaded, sources, destination, reply_to, progress
-                )
-                return len(cached), True
+                return len(cached), True, uploaded
 
             staging = self._staging_dir / uuid.uuid4().hex
             staging.mkdir(parents=True)
@@ -245,10 +259,7 @@ class PostCopier:
                         ),
                     )
                 raise
-            await self._send_uploaded_media(
-                uploaded, sources, destination, reply_to, progress
-            )
-            return len(downloaded), False
+            return len(downloaded), False, uploaded
         finally:
             self._active_cache_dirs.discard(cache_dir.resolve())
             if staging is not None:
@@ -327,7 +338,7 @@ class PostCopier:
                 sizes[index] = file_size
                 download_bytes[index] = file_size
                 if paths is None:
-                    name = self._media_filename(source, local_path.name)
+                    name = self._source_filename(source, local_path.name)
                     target = staging / f"{index + 1:03d}_{name}"
                     if target != local_path:
                         local_path.rename(target)
@@ -358,7 +369,10 @@ class PostCopier:
                         active_uploads.add(index)
                         await report_progress()
                         handle = await self.sender.upload_file(
-                            str(path), file_size=sizes[index], file_name=path.name,
+                            str(path), file_size=sizes[index],
+                            file_name=self._source_filename(
+                                sources[index], re.sub(r"^\d{3}_", "", path.name)
+                            ),
                             progress_callback=report_upload if progress else None,
                         )
                         media = self._uploaded_input_media(handle, sources[index])
@@ -408,7 +422,7 @@ class PostCopier:
         )
 
     async def _send_uploaded_media(
-        self, media, sources, destination, reply_to, progress
+        self, media, sources, destination, reply_to, progress, source_url=None
     ):
         if progress:
             await progress("Sending prepared media group…", 0, 0)
@@ -417,12 +431,18 @@ class PostCopier:
                 indexes = [index for index, _ in group]
                 files = [item for _, item in group]
                 captions = [getattr(sources[index], "message", "") or "" for index in indexes]
+                if source_url:
+                    captions = [
+                        f"{caption}\n\nSource: {source_url}".lstrip()
+                        for caption in captions
+                    ]
                 entities = [getattr(sources[index], "entities", None) or [] for index in indexes]
                 await self.sender.send_file(
                     destination, files if len(files) > 1 else files[0],
                     caption=captions if len(files) > 1 else captions[0],
                     formatting_entities=entities if len(files) > 1 else entities[0],
                     reply_to=reply_to,
+                    parse_mode=None,
                 )
         except Exception as exc:
             raise TransferError(
@@ -491,9 +511,15 @@ class PostCopier:
 
     @staticmethod
     def _safe_filename(name):
-        name = Path(name or "media").name
-        cleaned = SAFE_NAME.sub("_", name).strip("._")
-        return cleaned[:180] or "media"
+        cleaned = SAFE_NAME.sub("_", name or "media").strip(" ._")
+        return cleaned.encode("utf-8")[:180].decode("utf-8", errors="ignore") or "media"
+
+    @classmethod
+    def _source_filename(cls, source, fallback):
+        media_file = getattr(source, "file", None)
+        title = getattr(media_file, "title", None)
+        name = title or getattr(media_file, "name", None) or fallback
+        return cls._media_filename(source, name)
 
     @classmethod
     def _media_filename(cls, source, name):
@@ -611,8 +637,9 @@ class PostCopier:
                 paths.append(path)
 
             migrated_paths = []
-            for source, path, entry in zip(sources, paths, entries):
-                normalized_name = self._media_filename(source, path.name)
+            for index, (source, path, entry) in enumerate(zip(sources, paths, entries), 1):
+                fallback = re.sub(r"^\d{3}_", "", path.name)
+                normalized_name = f"{index:03d}_{self._source_filename(source, fallback)}"
                 if normalized_name == path.name:
                     migrated_paths.append(path)
                     continue
