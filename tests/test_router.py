@@ -14,8 +14,52 @@ def test_help_explains_link_lists_and_id_ranges_separately():
     assert "in link order" in help_text
     assert "/bdl <first URL> <last URL>" in help_text
     assert "up to 500 posts" in help_text
-    assert "/cancel` stops transfers in this chat" in help_text
-    assert "/killall` stops transfers across all chats" in help_text
+    assert "/cancel stops transfers in this chat" in help_text
+    assert "/killall stops transfers across all chats" in help_text
+
+
+def test_help_command_entities_cover_commands_without_usage_placeholders():
+    text = "🌙 " + HELP_TEXT.format(max_batch=500)
+    entities = BotRouter._help_command_entities(text)
+    commands = [
+        text.encode("utf-16-le")[entity.offset * 2:(entity.offset + entity.length) * 2]
+        .decode("utf-16-le")
+        for entity in entities
+    ]
+
+    assert all(isinstance(entity, types.MessageEntityBotCommand) for entity in entities)
+    assert commands[:3] == ["/dl", "/dl", "/bdl"]
+    assert all("<" not in command and " " not in command for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_help_reply_marks_only_command_names_as_clickable():
+    replies = []
+
+    class Event:
+        is_private = True
+        sender_id = 123
+        raw_text = "/help"
+        chat_id = 123
+
+        async def reply(self, text, **kwargs):
+            replies.append((text, kwargs))
+
+    router = BotRouter(Mock(), Mock(), {123}, max_batch=500)
+
+    await router.handle(Event())
+
+    text, kwargs = replies[0]
+    assert kwargs["parse_mode"] is None
+    assert all(isinstance(entity, types.MessageEntityBotCommand) for entity in kwargs[
+        "formatting_entities"
+    ])
+    dl_command = next(
+        entity
+        for entity in kwargs["formatting_entities"]
+        if text[entity.offset:entity.offset + entity.length] == "/dl"
+    )
+    assert text[dl_command.offset + dl_command.length:][:10] == " <URL ...>"
 
 
 def test_format_id_list_compresses_consecutive_ranges():
