@@ -33,19 +33,19 @@ START_TEXT = (
 )
 HELP_TEXT = (
     "Download posts\n"
-    "/dl <URL ...> downloads each Telegram post link you include as a separate post, in link order. "
-    "You can also reply to a message containing a post link and send /dl.\n"
-    "/bdl <first URL> <last URL> downloads every post between two IDs in the same chat, up to {max_batch} posts.\n"
+    "`/dl` <URL ...> downloads each Telegram post link you include as a separate post, in link order. "
+    "You can also reply to a message containing a post link and send `/dl`.\n"
+    "`/bdl` <first URL> <last URL> downloads every post between two IDs in the same chat, up to {max_batch} posts.\n"
     "You can also send one or more post links without a command.\n\n"
     "Transfers\n"
-    "/status shows active transfers in this chat.\n"
-    "/cancel stops transfers in this chat.\n"
-    "/killall stops transfers across all chats.\n\n"
+    "`/status` shows active transfers in this chat.\n"
+    "`/cancel` stops transfers in this chat.\n"
+    "`/killall` stops transfers across all chats.\n\n"
     "Utilities\n"
-    "/stats shows resource usage.\n"
-    "/logs sends the current log.\n"
-    "/cleanup previews removable cached media.\n"
-    "/cleanup confirm confirms the preview within 60 seconds.\n\n"
+    "`/stats` shows resource usage.\n"
+    "`/logs` sends the current log.\n"
+    "`/cleanup` previews removable cached media.\n"
+    "`/cleanup` confirm confirms the preview within 60 seconds.\n\n"
     "The owner account must have access to each source post."
 )
 
@@ -76,16 +76,6 @@ class BotRouter:
     def install(self):
         self.bot.add_event_handler(self.handle, events.NewMessage(incoming=True))
 
-    @staticmethod
-    def _help_command_entities(text):
-        return [
-            types.MessageEntityBotCommand(
-                offset=len(text[:match.start()].encode("utf-16-le")) // 2,
-                length=len(match.group().encode("utf-16-le")) // 2,
-            )
-            for match in re.finditer(r"/[a-z][a-z0-9_]*", text)
-        ]
-
     async def handle(self, event):
         if not event.is_private:
             return
@@ -102,11 +92,8 @@ class BotRouter:
         if command == "/start":
             await event.reply(START_TEXT, link_preview=False)
         elif command == "/help":
-            help_text = HELP_TEXT.format(max_batch=self.max_batch)
             await event.reply(
-                help_text,
-                formatting_entities=self._help_command_entities(help_text),
-                parse_mode=None,
+                HELP_TEXT.format(max_batch=self.max_batch),
                 link_preview=False,
             )
         elif command == "/status":
