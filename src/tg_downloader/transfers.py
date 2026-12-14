@@ -426,16 +426,21 @@ class PostCopier:
     ):
         if progress:
             await progress("Sending prepared media group…", 0, 0)
+        source_caption_index = next(
+            (index for index, source in enumerate(sources) if getattr(source, "message", "")),
+            0,
+        )
         try:
             for group in self._album_groups(media, sources):
                 indexes = [index for index, _ in group]
                 files = [item for _, item in group]
                 captions = [getattr(sources[index], "message", "") or "" for index in indexes]
-                if source_url:
-                    captions = [
-                        f"{caption}\n\nSource: {source_url}".lstrip()
-                        for caption in captions
-                    ]
+                if source_url and source_caption_index in indexes:
+                    caption_index = indexes.index(source_caption_index)
+                    caption = captions[caption_index]
+                    captions[caption_index] = (
+                        (f"{caption}\n\n" if caption else "") + f"Source: {source_url}"
+                    )
                 entities = [getattr(sources[index], "entities", None) or [] for index in indexes]
                 await self.sender.send_file(
                     destination, files if len(files) > 1 else files[0],

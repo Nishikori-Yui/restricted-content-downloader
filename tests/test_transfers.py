@@ -173,6 +173,56 @@ async def test_audio_title_is_uploaded_with_extension_and_source_caption(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption_index", [0, 2, None])
+async def test_album_adds_source_once_and_preserves_each_original_caption(
+    tmp_path, caption_index
+):
+    sender = Sender()
+    copier = PostCopier(Reader(), sender, max_file_bytes=1024, media_dir=tmp_path)
+    caption = "  Original caption\nwith formatting"
+    entities = [types.MessageEntityBold(offset=2, length=8)]
+    sources = [
+        SimpleNamespace(
+            message=caption if index == caption_index else "",
+            entities=entities if index == caption_index else None,
+            file=SimpleNamespace(mime_type=mime_type),
+        )
+        for index, mime_type in enumerate(
+            ["audio/mpeg", "audio/mpeg", "application/pdf"]
+        )
+    ]
+    source_url = "https://t.me/example_source/100"
+
+    await copier._send_uploaded_media(
+        [object(), object(), object()],
+        sources,
+        123,
+        1,
+        None,
+        source_url,
+    )
+
+    captions = []
+    sent_entities = []
+    for _, kwargs in sender.calls:
+        captions.extend(
+            kwargs["caption"] if isinstance(kwargs["caption"], list)
+            else [kwargs["caption"]]
+        )
+        sent_entities.extend(
+            kwargs["formatting_entities"] if isinstance(kwargs["caption"], list)
+            else [kwargs["formatting_entities"]]
+        )
+    expected = [source.message for source in sources]
+    target = caption_index if caption_index is not None else 0
+    expected[target] += ("\n\n" if expected[target] else "") + f"Source: {source_url}"
+    assert captions == expected
+    assert sum(caption.count("Source:") for caption in captions) == 1
+    if caption_index is not None:
+        assert sent_entities[caption_index] is entities
+
+
+@pytest.mark.asyncio
 async def test_cached_media_with_legacy_suffix_is_migrated(tmp_path):
     reader = Reader()
     sender = Sender()
