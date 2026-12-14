@@ -10,30 +10,23 @@ from tg_downloader.router import HELP_TEXT, BotRouter
 def test_help_explains_link_lists_and_id_ranges_separately():
     help_text = HELP_TEXT.format(max_batch=500)
 
-    assert "/dl <URL ...>" in help_text
+    assert "`/dl` <URL ...>" in help_text
     assert "in link order" in help_text
-    assert "/bdl <first URL> <last URL>" in help_text
+    assert "`/bdl` <first URL> <last URL>" in help_text
     assert "up to 500 posts" in help_text
-    assert "/cancel stops transfers in this chat" in help_text
-    assert "/killall stops transfers across all chats" in help_text
+    assert "`/cancel` stops transfers in this chat" in help_text
+    assert "`/killall` stops transfers across all chats" in help_text
 
 
-def test_help_command_entities_cover_commands_without_usage_placeholders():
+def test_help_formats_command_without_usage_placeholder_as_inline_code():
     text = "🌙 " + HELP_TEXT.format(max_batch=500)
-    entities = BotRouter._help_command_entities(text)
-    commands = [
-        text.encode("utf-16-le")[entity.offset * 2:(entity.offset + entity.length) * 2]
-        .decode("utf-16-le")
-        for entity in entities
-    ]
-
-    assert all(isinstance(entity, types.MessageEntityBotCommand) for entity in entities)
-    assert commands[:3] == ["/dl", "/dl", "/bdl"]
-    assert all("<" not in command and " " not in command for command in commands)
+    assert "`/dl` <URL ...>" in text
+    assert "send `/dl`." in text
+    assert "`/bdl` <first URL> <last URL>" in text
 
 
 @pytest.mark.asyncio
-async def test_help_reply_marks_only_command_names_as_clickable():
+async def test_help_reply_uses_markdown_code_for_commands_without_command_entities():
     replies = []
 
     class Event:
@@ -50,16 +43,10 @@ async def test_help_reply_marks_only_command_names_as_clickable():
     await router.handle(Event())
 
     text, kwargs = replies[0]
-    assert kwargs["parse_mode"] is None
-    assert all(isinstance(entity, types.MessageEntityBotCommand) for entity in kwargs[
-        "formatting_entities"
-    ])
-    dl_command = next(
-        entity
-        for entity in kwargs["formatting_entities"]
-        if text[entity.offset:entity.offset + entity.length] == "/dl"
-    )
-    assert text[dl_command.offset + dl_command.length:][:10] == " <URL ...>"
+    assert "`/dl` <URL ...>" in text
+    assert "formatting_entities" not in kwargs
+    assert "parse_mode" not in kwargs
+    assert kwargs["link_preview"] is False
 
 
 def test_format_id_list_compresses_consecutive_ranges():
