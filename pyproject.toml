@@ -10,6 +10,7 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "Telethon==1.45.0",
+    "python-socks[asyncio]>=2.7,<3",
     "psutil>=6,<8",
     "python-dotenv>=1.0,<2",
 ]

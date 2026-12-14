@@ -92,7 +92,10 @@ def test_parses_proxy_authentication():
 
 @pytest.mark.parametrize(
     "value",
-    ["https://127.0.0.1:7898", "socks5://127.0.0.1", "socks5://proxy:99999"],
+    [
+        "https://127.0.0.1:7898", "socks5://127.0.0.1", "socks5://proxy:99999",
+        "socks5://proxy:0", "socks5://proxy:1080/path", "socks5://proxy:1080?key=value",
+    ],
 )
 def test_rejects_invalid_proxy_urls(value):
     with pytest.raises(ConfigurationError, match="TG_PROXY_URL"):

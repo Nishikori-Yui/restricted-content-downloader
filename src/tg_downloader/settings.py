@@ -87,7 +87,7 @@ def parse_proxy_url(value: str) -> dict[str, str | int | bool] | None:
             scheme = "socks5"
         if scheme not in {"socks5", "socks4", "http"}:
             raise ValueError
-        if not parsed.hostname or parsed.port is None:
+        if not parsed.hostname or parsed.port is None or parsed.port == 0:
             raise ValueError
         if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
             raise ValueError
