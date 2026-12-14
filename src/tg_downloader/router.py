@@ -27,13 +27,13 @@ LOGGER = logging.getLogger(__name__)
 BATCH_FETCH_SIZE = 100
 
 START_TEXT = (
-    "Hi! Send a Telegram post URL or use `/dl <URL>` to copy its text or media. "
+    "Hi! Send one or more Telegram post URLs, or use `/dl <URL ...>` to copy their text or media. "
     "The source must be available to the account session configured by the owner."
 )
 HELP_TEXT = (
     "Commands:\n"
-    "`/dl <URL>` — copy one post (or reply to a message containing a post URL).\n"
-    "`/bdl <first URL> <last URL>` — copy a range from one chat, up to {max_batch} post IDs.\n"
+    "`/dl <URL ...>` — copy each listed post separately (or reply to a message containing a post URL).\n"
+    "`/bdl <first URL> <last URL>` — copy every post ID in the range from one chat, up to {max_batch} IDs.\n"
     "`/status` — show active transfers.\n"
     "`/cancel` — cancel this chat's active transfers.\n"
     "`/killall` — cancel all active transfers.\n"
@@ -113,22 +113,27 @@ class BotRouter:
             return
         else:
             message = getattr(event, "message", None)
-            url = find_post_link(text, getattr(message, "entities", None))
-            if url:
-                self._schedule(event, self._copy_one(event, url))
+            links = find_post_links(text, getattr(message, "entities", None))
+            if links:
+                self._schedule_links(event, links)
             elif text:
                 await event.reply(
                     "Send a Telegram post URL, or use `/help` for instructions."
                 )
 
     async def _start_single(self, event, argument_text):
-        url = find_post_link(argument_text)
         message = getattr(event, "message", None)
-        if not url:
-            url = find_post_link(
-                event.raw_text or "", getattr(message, "entities", None)
-            )
-        if not url:
+        links = find_post_links(argument_text)
+        for url in find_post_links(
+            event.raw_text or "", getattr(message, "entities", None)
+        ):
+            if url not in links:
+                links.append(url)
+        if links:
+            self._schedule_links(event, links)
+            return
+
+        if not argument_text.strip():
             replied = await event.get_reply_message()
             if replied:
                 reply_message = getattr(replied, "message", None)
@@ -141,10 +146,11 @@ class BotRouter:
                     if forwarded:
                         self._schedule(event, self._copy_one(event, forwarded))
                         return
-        if not url:
-            await event.reply("Usage: `/dl <Telegram post URL>`")
-            return
-        self._schedule(event, self._copy_one(event, url))
+        await event.reply("Usage: `/dl <Telegram post URL ...>`")
+
+    def _schedule_links(self, event, links):
+        for link in links:
+            self._schedule(event, self._copy_one(event, link))
 
     async def _start_batch(self, event, argument_text):
         links = find_post_links(argument_text)

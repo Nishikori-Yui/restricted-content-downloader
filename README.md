@@ -1,6 +1,6 @@
 # Restricted Content Downloader
 
-Restricted Content Downloader is a private Telegram bot that copies posts from channels and chats its owner account can access. Send a post link to the bot, or use `/bdl` to copy a range of post IDs.
+Restricted Content Downloader is a private Telegram bot that copies posts from channels and chats its owner account can access. Send one or more post links to the bot, or use `/bdl` to copy a range of post IDs.
 
 The bot uses two Telegram clients: an owner user account reads the source post, and the bot account sends the copied content to the requesting chat.  **_The owner account must already be able to open the source chat._**
 
@@ -10,8 +10,8 @@ The bot uses two Telegram clients: an owner user account reads the source post, 
 - Copy photos, videos, audio, documents, and media groups.
 - Show download and upload progress, including transferred and total bytes.
 - Keep downloaded media in a structured persistent cache and reuse it on repeat requests.
-- Accept post links in commands, message text, or forwarded posts.
-- Copy a message ID range with `/bdl` and report successful, failed, and skipped IDs when finished.
+- Accept one or more post links in commands or message text, or a forwarded post.
+- Copy a message ID range with `/bdl` and report successful, failed, and skipped IDs when finished. Multiple URLs sent with `/dl` or as a plain message are copied separately.
 - Restrict bot use to Telegram user IDs in an allow-list.
 - Cancel active transfers and inspect status, resource usage, and logs.
 - Preview and confirm media-cache cleanup from the bot.
@@ -102,9 +102,9 @@ Downloaded media is stored in the `downloads/` directory here. Protect this dire
 | --- | --- |
 | `/start` | Show an introduction |
 | `/help` | Show command help |
-| `/dl <URL>` | Copy one post |
+| `/dl <URL ...>` | Copy each listed post separately |
 | `/dl` | Copy the post URL in the replied-to message or a forwarded post |
-| `/bdl <first URL> <last URL>` | Copy a range of IDs from one chat |
+| `/bdl <first URL> <last URL>` | Copy every ID in a range from one chat |
 | `/status` | Show active transfers in the current private chat |
 | `/cancel` | Cancel transfers in the current private chat |
 | `/killall` | Cancel transfers in all private chats |
@@ -113,12 +113,13 @@ Downloaded media is stored in the `downloads/` directory here. Protect this dire
 | `/cleanup` | Preview persistent media-cache cleanup |
 | `/cleanup confirm` | Confirm the cleanup preview within 60 seconds |
 
-A post URL can also be sent without a command. Requests are handled in private chats and checked against `TG_ALLOWED_USER_IDS`.
+A post URL list can also be sent without a command. Each URL is copied separately. Requests are handled in private chats and checked against `TG_ALLOWED_USER_IDS`.
 
 Examples:
 
 ```text
-/dl https://t.me/example_channel/123
+/dl https://t.me/example_channel/123 https://t.me/example_channel/124
+https://t.me/example_channel/125 https://t.me/example_channel/126
 /bdl https://t.me/example_channel/100 https://t.me/example_channel/120
 /cleanup
 /cleanup confirm

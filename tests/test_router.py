@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
 from tg_downloader.router import BotRouter
 
 
@@ -7,3 +12,37 @@ def test_format_id_list_compresses_consecutive_ranges():
 
 def test_readable_bytes_uses_binary_units():
     assert BotRouter._readable_bytes(1024 * 1024) == "1.0 MB"
+
+
+@pytest.mark.asyncio
+async def test_dl_schedules_each_link_separately():
+    router = BotRouter(Mock(), Mock(), {123}, max_batch=500)
+    router._schedule = Mock()
+    event = SimpleNamespace(
+        raw_text="/dl https://t.me/channel/10 https://t.me/channel/20",
+        message=SimpleNamespace(entities=None),
+    )
+
+    await router._start_single(
+        event, "https://t.me/channel/10 https://t.me/channel/20"
+    )
+
+    assert router._schedule.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_bare_message_schedules_each_link_separately():
+    router = BotRouter(Mock(), Mock(), {123}, max_batch=500)
+    router._schedule_links = Mock()
+    event = SimpleNamespace(
+        is_private=True,
+        sender_id=123,
+        raw_text="https://t.me/channel/10 https://t.me/channel/20",
+        message=SimpleNamespace(entities=None),
+    )
+
+    await router.handle(event)
+
+    router._schedule_links.assert_called_once_with(
+        event, ["https://t.me/channel/10", "https://t.me/channel/20"]
+    )
