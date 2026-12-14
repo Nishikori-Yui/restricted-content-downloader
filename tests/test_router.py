@@ -17,7 +17,13 @@ def test_readable_bytes_uses_binary_units():
 @pytest.mark.asyncio
 async def test_dl_schedules_each_link_separately():
     router = BotRouter(Mock(), Mock(), {123}, max_batch=500)
-    router._schedule = Mock()
+    scheduled = []
+
+    def capture_scheduled_task(_event, task):
+        scheduled.append(task)
+        task.close()
+
+    router._schedule = capture_scheduled_task
     event = SimpleNamespace(
         raw_text="/dl https://t.me/channel/10 https://t.me/channel/20",
         message=SimpleNamespace(entities=None),
@@ -27,7 +33,7 @@ async def test_dl_schedules_each_link_separately():
         event, "https://t.me/channel/10 https://t.me/channel/20"
     )
 
-    assert router._schedule.call_count == 2
+    assert len(scheduled) == 2
 
 
 @pytest.mark.asyncio
