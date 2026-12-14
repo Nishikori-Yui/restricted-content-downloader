@@ -205,32 +205,53 @@ class BotRouter:
         task.add_done_callback(finished)
 
     async def _copy_one(self, event, url):
-        status = await event.reply("Looking up that post…")
+        status = await event.reply("Preparing source link…")
+        header = "Source: provided post link\n"
+        phase = "Source lookup"
         try:
             link = parse_post_link(url) if isinstance(url, str) else url
+            source_url = self._post_url(link)
+            header = f"Source: {source_url}\n"
+            await status.edit(
+                header + "Looking up the post…", link_preview=False, parse_mode=None
+            )
             peer, source = await self.copier.fetch(link)
             await status.edit(
-                f"Found {link.peer} / ID {link.message_id} · Preparing transfer…"
+                header + "Preparing transfer…", link_preview=False, parse_mode=None
             )
+            phase = "Transfer"
             result = await self.copier.copy(
                 source,
                 peer,
                 event.chat_id,
                 event.id,
-                progress=self._progress_reporter(status),
+                progress=self._progress_reporter(status, prefix=source_url),
             )
             files = f" · {result.files} file(s)" if result.files else ""
             cache = " · used cache" if result.cache_hit else ""
             await status.edit(
-                f"Completed: {link.peer} ID {link.message_id}; "
-                f"copied {result.posts} post(s){files}{cache}."
+                header + f"Completed: copied {result.posts} post(s){files}{cache}.",
+                link_preview=False, parse_mode=None,
             )
         except asyncio.CancelledError:
-            await status.edit("Transfer cancelled.")
+            await status.edit(
+                header + "Transfer cancelled.", link_preview=False, parse_mode=None
+            )
             raise
-        except Exception as exc:
-            LOGGER.exception("Post transfer failed")
-            await status.edit(self._friendly_error(exc))
+        except Exception as exc:  # noqa: BLE001 - report remote API failures in-chat
+            LOGGER.error("Post transfer failed during %s (%s)", phase, type(exc).__name__)
+            await status.edit(
+                header + f"{phase} failed ({type(exc).__name__}).\n"
+                + self._friendly_error(exc),
+                link_preview=False, parse_mode=None,
+            )
+
+    @staticmethod
+    def _post_url(link):
+        peer = str(link.peer)
+        if peer.startswith("-100"):
+            return f"https://t.me/c/{peer[4:]}/{link.message_id}"
+        return f"https://t.me/{peer}/{link.message_id}"
 
     @staticmethod
     def _forwarded_post_link(message):
@@ -314,7 +335,7 @@ class BotRouter:
                     event.id,
                     progress=self._progress_reporter(
                         progress_message,
-                        prefix=f"({message_id - first.message_id + 1}/{total}) ID {message_id}",
+                        prefix=self._post_url(PostLink(first.peer, message_id)),
                     )
                     if progress_message
                     else None,
@@ -427,31 +448,41 @@ class BotRouter:
         if isinstance(error, TransferError):
             return str(error)
         return (
-            "Could not fetch or send that post. Check the URL, source access, "
-            "and the bot's upload limit."
+            "Could not copy this post. Check that the source is available and "
+            "the file is within Telegram's upload limit."
         )
 
     @staticmethod
     def _progress_reporter(status, prefix=None):
         last_update = 0.0
+        last_stage = None
+        edit_lock = asyncio.Lock()
 
         async def report(stage, current, total):
-            nonlocal last_update
-            if total <= 0:
-                return
+            nonlocal last_update, last_stage
             now = time.monotonic()
-            if current < total and now - last_update < 1.2:
+            final_stage = stage.startswith("Sending prepared")
+            if now - last_update < 1.2 and not final_stage:
                 return
             last_update = now
-            percent = min(100, current * 100 / total)
-            label = f"{prefix} · " if prefix else ""
-            text = (
-                f"{label}{stage}: {percent:.0f}% "
-                f"({BotRouter._readable_bytes(current)} / {BotRouter._readable_bytes(total)})"
-            )
+            if total > 0:
+                percent = min(100, current * 100 / total)
+                filled = int(percent // 10)
+                bar = "█" * filled + "░" * (10 - filled)
+                text = (
+                    f"{stage}: [{bar}] {percent:.0f}% "
+                    f"({BotRouter._readable_bytes(current)} / "
+                    f"{BotRouter._readable_bytes(total)})"
+                )
+            else:
+                text = stage
+            if prefix:
+                text = f"Source: {prefix}\n{text}"
             try:
-                if status is not None:
-                    await status.edit(text)
+                async with edit_lock:
+                    if status is not None and text != last_stage:
+                        await status.edit(text, link_preview=False, parse_mode=None)
+                        last_stage = text
             except Exception:
                 LOGGER.debug("Could not refresh transfer progress", exc_info=True)
 

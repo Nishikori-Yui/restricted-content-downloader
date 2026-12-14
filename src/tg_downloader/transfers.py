@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import mimetypes
@@ -10,7 +11,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from weakref import WeakValueDictionary
 
+from telethon import functions, utils
+from telethon.tl import types
 from telethon.utils import get_peer_id
 
 from .links import PostLink
@@ -108,6 +112,8 @@ class PostCopier:
                 "Could not restrict staging directory permissions", exc_info=True
             )
         self._slots = asyncio.Semaphore(concurrency)
+        self._upload_slots = asyncio.Semaphore(concurrency)
+        self._cache_locks = WeakValueDictionary()
         self._entities = {}
         self._active_cache_dirs: set[Path] = set()
 
@@ -187,33 +193,30 @@ class PostCopier:
 
     async def _copy_media(self, sources, peer, destination, reply_to, progress):
         media_sources = [source for source in sources if getattr(source, "file", None)]
-        sizes = [self._known_size(source) for source in media_sources]
-        for size in sizes:
-            if size > self.max_file_bytes:
-                raise TransferError(
-                    f"A file is larger than the configured limit of {self.max_file_bytes} bytes."
-                )
-        total_bytes = sum(sizes)
         cache_dir = self._cache_dir(peer, media_sources)
+        lock = self._cache_locks.setdefault(str(cache_dir.resolve()), asyncio.Lock())
+        async with lock:
+            return await self._transfer_media(
+                media_sources, peer, destination, reply_to, progress
+            )
+
+    async def _transfer_media(self, sources, peer, destination, reply_to, progress):
+        sizes = [self._known_size(source) for source in sources]
+        if any(size > self.max_file_bytes for size in sizes):
+            raise TransferError(
+                f"A file exceeds the configured limit of {self.max_file_bytes} bytes."
+            )
+        cache_dir = self._cache_dir(peer, sources)
         self._active_cache_dirs.add(cache_dir.resolve())
         staging = None
         try:
-            cached = self._load_cached_files(cache_dir, media_sources)
+            cached = self._load_cached_files(cache_dir, sources)
             if cached is not None:
-                sizes = [path.stat().st_size for path in cached]
-                total_bytes = sum(sizes)
-                if progress:
-                    await progress(
-                        "Using cached files", total_bytes, max(total_bytes, 1)
-                    )
-                await self._upload_media(
-                    cached,
-                    media_sources,
-                    destination,
-                    reply_to,
-                    progress,
-                    sizes,
-                    total_bytes,
+                _, uploaded = await self._prepare_media(
+                    sources, cache_dir, destination, progress, paths=cached
+                )
+                await self._send_uploaded_media(
+                    uploaded, sources, destination, reply_to, progress
                 )
                 return len(cached), True
 
@@ -221,43 +224,29 @@ class PostCopier:
             staging.mkdir(parents=True)
             self._active_cache_dirs.add(staging.resolve())
             try:
-                downloaded = await self._download_media(
-                    media_sources, staging, progress, sizes, total_bytes
+                downloaded, uploaded = await self._prepare_media(
+                    sources, staging, destination, progress
                 )
-                sizes = [path.stat().st_size for path in downloaded]
-                total_bytes = sum(sizes)
                 self._write_manifest(
                     staging / MANIFEST_NAME,
-                    self._manifest(peer, media_sources, downloaded, complete=True),
+                    self._manifest(peer, sources, downloaded, complete=True),
                 )
                 if cache_dir.exists():
                     shutil.rmtree(cache_dir)
                 cache_dir.parent.mkdir(parents=True, exist_ok=True)
                 staging.rename(cache_dir)
-                self._active_cache_dirs.discard(staging.resolve())
-                downloaded = [cache_dir / Path(path).name for path in downloaded]
-            except Exception as exc:
-                try:
+            except (Exception, asyncio.CancelledError) as exc:
+                if staging.exists():
                     self._write_manifest(
                         staging / MANIFEST_NAME,
                         self._manifest(
-                            peer, media_sources, [], complete=False, error=str(exc)
+                            peer, sources, [], complete=False,
+                            error=type(exc).__name__,
                         ),
                     )
-                except OSError:
-                    LOGGER.debug(
-                        "Could not write incomplete cache manifest", exc_info=True
-                    )
                 raise
-
-            await self._upload_media(
-                downloaded,
-                media_sources,
-                destination,
-                reply_to,
-                progress,
-                sizes,
-                total_bytes,
+            await self._send_uploaded_media(
+                uploaded, sources, destination, reply_to, progress
             )
             return len(downloaded), False
         finally:
@@ -265,88 +254,235 @@ class PostCopier:
             if staging is not None:
                 self._active_cache_dirs.discard(staging.resolve())
 
-    async def _download_media(self, sources, staging, progress, sizes, total_bytes):
-        downloaded = []
-        offset = 0
-        for index, (source, expected_size) in enumerate(zip(sources, sizes), start=1):
-            options = {}
-            if progress:
-
-                async def report(current, total, *, index=index, offset=offset):
-                    await progress(
-                        f"Downloading file {index}/{len(sources)}",
-                        offset + current,
-                        max(total_bytes, total, 1),
-                    )
-
-                options["progress_callback"] = report
-            path = await self.reader.download_media(
-                source, file=str(staging), **options
-            )
-            if not path:
-                raise TransferError(f"Could not download source post {source.id}.")
-            local_path = Path(path)
-            try:
-                file_size = local_path.stat().st_size
-            except OSError as exc:
-                raise TransferError(
-                    "The downloaded file is missing or unreadable."
-                ) from exc
-            if file_size > self.max_file_bytes:
-                raise TransferError(
-                    f"A file is larger than the configured limit of {self.max_file_bytes} bytes."
-                )
-            filename = self._media_filename(source, local_path.name)
-            target = staging / f"{index:03d}_{filename}"
-            if local_path != target:
-                local_path.rename(target)
-            downloaded.append(target)
-            offset += file_size if expected_size == 0 else expected_size
-        return downloaded
-
-    async def _upload_media(
-        self, paths, sources, destination, reply_to, progress, sizes, total_bytes
+    async def _prepare_media(
+        self, sources, staging, destination, progress, *, paths=None
     ):
-        captions = [getattr(source, "message", None) or "" for source in sources]
-        entities = [getattr(source, "entities", None) or [] for source in sources]
-        options = {}
-        if progress:
-            if len(paths) == 1:
+        downloaded = [None] * len(sources)
+        uploaded = [None] * len(sources)
+        queue = asyncio.Queue(maxsize=2)
+        sizes = [self._known_size(source) for source in sources]
+        download_bytes = [0] * len(sources)
+        upload_bytes = [0] * len(sources)
+        download_index = None
+        completed_uploads = set()
+        active_uploads = set()
+        download_done = paths is not None
+        progress_lock = asyncio.Lock()
+        worker_count = min(2, len(sources))
 
-                async def report(current, total):
-                    await progress(
-                        "Uploading file 1/1", current, max(total_bytes, total, 1)
+        async def report_progress():
+            if not progress:
+                return
+            async with progress_lock:
+                total = sum(sizes)
+                download_label = (
+                    "Download complete (cache)" if paths is not None
+                    else "Download complete" if download_done
+                    else f"Downloading file {download_index + 1}/{len(sources)}"
+                    if download_index is not None else "Waiting to download"
+                )
+                upload_label = f"Uploading {len(completed_uploads)}/{len(sources)} files"
+                if active_uploads:
+                    numbers = ", ".join(str(index + 1) for index in sorted(active_uploads))
+                    upload_label += f" (active {numbers})"
+                await progress(
+                    self._progress_line(download_label, sum(download_bytes), total)
+                    + "\n" + self._progress_line(upload_label, sum(upload_bytes), total),
+                    0, 0,
+                )
+
+        async def download_files():
+            nonlocal download_index, download_done
+            for index, source in enumerate(sources):
+                download_index = index
+                await report_progress()
+                if paths is None:
+                    async def report_download(current, total, *, index=index):
+                        download_bytes[index] = current
+                        sizes[index] = max(sizes[index], total or 0, current)
+                        await report_progress()
+
+                    try:
+                        path = await self.reader.download_media(
+                            source, file=str(staging),
+                            progress_callback=report_download if progress else None,
+                        )
+                    except Exception as exc:
+                        raise TransferError(
+                            f"Download failed for file {index + 1}/{len(sources)} "
+                            f"({type(exc).__name__})."
+                        ) from exc
+                    if not path:
+                        raise TransferError(
+                            f"Download returned no file for item {index + 1}/{len(sources)}."
+                        )
+                    local_path = Path(path)
+                else:
+                    local_path = Path(paths[index])
+                file_size = local_path.stat().st_size
+                if file_size > self.max_file_bytes:
+                    raise TransferError(
+                        f"File {index + 1}/{len(sources)} exceeds the configured size limit."
                     )
-            else:
+                sizes[index] = file_size
+                download_bytes[index] = file_size
+                if paths is None:
+                    name = self._media_filename(source, local_path.name)
+                    target = staging / f"{index + 1:03d}_{name}"
+                    if target != local_path:
+                        local_path.rename(target)
+                else:
+                    target = local_path
+                downloaded[index] = target
+                await queue.put((index, target))
+                # Give upload workers a turn even when a cached download returns immediately.
+                await asyncio.sleep(0)
+            download_done = True
+            download_index = None
+            await report_progress()
+            for _ in range(worker_count):
+                await queue.put(None)
 
-                async def report(current, total):
-                    value = float(current)
-                    completed = min(len(paths), int(value))
-                    fraction = 0.0 if completed >= len(paths) else value - completed
-                    current_bytes = sum(sizes[:completed])
-                    if completed < len(paths):
-                        current_bytes += fraction * sizes[completed]
-                    file_number = min(len(paths), completed + 1)
-                    await progress(
-                        f"Uploading file {file_number}/{len(paths)}",
-                        current_bytes,
-                        max(total_bytes, 1),
-                    )
+        async def upload_files():
+            while True:
+                item = await queue.get()
+                if item is None:
+                    return
+                index, path = item
+                async def report_upload(current, total, *, index=index):
+                    upload_bytes[index] = current
+                    await report_progress()
 
-            options["progress_callback"] = report
+                try:
+                    async with self._upload_slots:
+                        active_uploads.add(index)
+                        await report_progress()
+                        handle = await self.sender.upload_file(
+                            str(path), file_size=sizes[index], file_name=path.name,
+                            progress_callback=report_upload if progress else None,
+                        )
+                        media = self._uploaded_input_media(handle, sources[index])
+                        if len(sources) > 1:
+                            registered = await self.sender(
+                                functions.messages.UploadMediaRequest(
+                                    destination, media=media,
+                                )
+                            )
+                            if isinstance(media, types.InputMediaUploadedPhoto):
+                                media = utils.get_input_media(registered.photo)
+                            else:
+                                media = utils.get_input_media(registered.document)
+                        uploaded[index] = media
+                        upload_bytes[index] = sizes[index]
+                        completed_uploads.add(index)
+                except Exception as exc:
+                    raise TransferError(
+                        f"Upload failed for file {index + 1}/{len(sources)} "
+                        f"({type(exc).__name__})."
+                    ) from exc
+                finally:
+                    active_uploads.discard(index)
+                await report_progress()
+
+        destination = await self.sender.get_input_entity(destination)
         try:
-            await self.sender.send_file(
-                destination,
-                [str(path) for path in paths] if len(paths) > 1 else str(paths[0]),
-                caption=captions if len(paths) > 1 else captions[0],
-                formatting_entities=entities if len(paths) > 1 else entities[0],
-                reply_to=reply_to,
-                force_document=False,
-                **options,
+            async with asyncio.TaskGroup() as group:
+                group.create_task(download_files())
+                for _ in range(worker_count):
+                    group.create_task(upload_files())
+        except ExceptionGroup as exc:
+            error = exc.exceptions[0]
+            raise error from exc
+        return downloaded, uploaded
+
+    @staticmethod
+    def _progress_line(label, current, total):
+        if total <= 0:
+            return f"{label} [░░░░░░░░░░] size unknown"
+        percent = min(100, max(0, int(current * 100 / total)))
+        filled = percent // 10
+        bar = "█" * filled + "░" * (10 - filled)
+        return (
+            f"{label}\n[{bar}] {percent}% "
+            f"({current / 1024**2:.1f} / {total / 1024**2:.1f} MiB)"
+        )
+
+    async def _send_uploaded_media(
+        self, media, sources, destination, reply_to, progress
+    ):
+        if progress:
+            await progress("Sending prepared media group…", 0, 0)
+        try:
+            for group in self._album_groups(media, sources):
+                indexes = [index for index, _ in group]
+                files = [item for _, item in group]
+                captions = [getattr(sources[index], "message", "") or "" for index in indexes]
+                entities = [getattr(sources[index], "entities", None) or [] for index in indexes]
+                await self.sender.send_file(
+                    destination, files if len(files) > 1 else files[0],
+                    caption=captions if len(files) > 1 else captions[0],
+                    formatting_entities=entities if len(files) > 1 else entities[0],
+                    reply_to=reply_to,
+                )
+        except Exception as exc:
+            raise TransferError(
+                f"Sending prepared media failed ({type(exc).__name__}). "
+                "Downloaded files remain cached for retry."
+            ) from exc
+
+    @staticmethod
+    def _album_kind(source):
+        attributes = getattr(getattr(source, "document", None), "attributes", []) or []
+        mime_type = (
+            getattr(getattr(source, "file", None), "mime_type", "") or ""
+        ).split(";", 1)[0].casefold()
+        if mime_type.startswith("audio/") or any(
+            isinstance(attr, types.DocumentAttributeAudio) for attr in attributes
+        ):
+            return "audio"
+        if (
+            mime_type.startswith(("image/", "video/"))
+            or getattr(source, "photo", None)
+            or any(
+                isinstance(attr, types.DocumentAttributeVideo)
+                for attr in attributes
             )
-        except Exception:
-            LOGGER.exception("The bot account could not deliver media")
-            raise
+        ):
+            return "visual"
+        return "document"
+
+    @classmethod
+    def _album_groups(cls, media, sources):
+        groups = []
+        kind = None
+        for index, (item, source) in enumerate(zip(media, sources)):
+            source_kind = cls._album_kind(source)
+            if source_kind != kind or not groups or len(groups[-1]) == 10:
+                groups.append([])
+                kind = source_kind
+            groups[-1].append((index, item))
+        return groups
+
+    @staticmethod
+    def _uploaded_input_media(handle, source):
+        if getattr(source, "photo", None):
+            return types.InputMediaUploadedPhoto(handle)
+        document = getattr(source, "document", None)
+        attributes = [
+            copy.copy(attr)
+            for attr in (getattr(document, "attributes", []) or [])
+            if not isinstance(attr, types.DocumentAttributeFilename)
+        ]
+        attributes.append(types.DocumentAttributeFilename(handle.name))
+        mime_type = getattr(source.file, "mime_type", None) or (
+            mimetypes.guess_type(handle.name)[0] or "application/octet-stream"
+        )
+        return types.InputMediaUploadedDocument(
+            handle, mime_type=mime_type, attributes=attributes,
+            nosound_video=any(
+                isinstance(attr, types.DocumentAttributeVideo) for attr in attributes
+            ) or None,
+        )
 
     @staticmethod
     def _known_size(source):

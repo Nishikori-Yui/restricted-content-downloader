@@ -1,7 +1,9 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from telethon.tl import types
 
 from tg_downloader.transfers import PostCopier
 
@@ -28,6 +30,23 @@ class Sender:
         self.sends += 1
         self.calls.append((args, kwargs))
 
+    async def upload_file(
+        self, file, *, file_size, file_name, progress_callback=None
+    ):
+        if progress_callback:
+            await progress_callback(file_size, file_size)
+        return SimpleNamespace(name=file_name)
+
+    async def get_input_entity(self, entity):
+        return entity
+
+    async def __call__(self, _request):
+        return SimpleNamespace(document=types.Document(
+            id=1, access_hash=2, file_reference=b"fixture", date=None,
+            mime_type="application/octet-stream", size=10, dc_id=1,
+            attributes=[],
+        ))
+
 
 @pytest.mark.asyncio
 async def test_media_cache_is_reused_on_repeat_copy(tmp_path):
@@ -44,6 +63,7 @@ async def test_media_cache_is_reused_on_repeat_copy(tmp_path):
 
     async def progress(*_):
         pass
+
 
     first = await copier.copy(
         source, SimpleNamespace(id=123), 1000, 1, progress=progress
@@ -107,11 +127,11 @@ async def test_media_cache_uses_mime_extension_instead_of_filename_suffix(tmp_pa
         ),
     )
 
+
     await copier.copy(source, SimpleNamespace(id=123), 1000, 1)
 
-    sent_path = Path(sender.calls[0][0][1])
-    assert sent_path.name == "001_song.mp3"
-    assert sent_path.is_file()
+    assert sender.calls[0][0][1].file.name == "001_song.mp3"
+    assert (tmp_path / "123" / f"{42:020d}" / "001_song.mp3").is_file()
 
 
 @pytest.mark.asyncio
@@ -138,12 +158,96 @@ async def test_cached_media_with_legacy_suffix_is_migrated(tmp_path):
         ),
     )
 
+
     result = await copier.copy(source, SimpleNamespace(id=123), 1000, 1)
 
     assert result.cache_hit is True
     assert (cache_dir / "001_song.mp3").is_file()
     assert not legacy_path.exists()
     assert reader.downloads == 0
+
+
+@pytest.mark.asyncio
+async def test_next_file_download_overlaps_previous_file_upload(tmp_path):
+    upload_started = asyncio.Event()
+    second_download_started = asyncio.Event()
+
+    class OverlappingReader(Reader):
+        async def download_media(self, source, *, file, progress_callback=None):
+            if source.id == 2:
+                second_download_started.set()
+                assert upload_started.is_set()
+            return await super().download_media(
+                source, file=file, progress_callback=progress_callback
+            )
+
+    class OverlappingSender(Sender):
+        async def upload_file(
+            self, file, *, file_size, file_name, progress_callback=None
+        ):
+            upload_started.set()
+            await second_download_started.wait()
+            if progress_callback:
+                await progress_callback(file_size, file_size)
+            return SimpleNamespace(name=file_name)
+
+    reader = OverlappingReader()
+    sender = OverlappingSender()
+    copier = PostCopier(reader, sender, max_file_bytes=1024, media_dir=tmp_path)
+    sources = [
+        SimpleNamespace(
+            id=index,
+            grouped_id=999,
+            message="",
+            entities=None,
+            file=SimpleNamespace(
+                size=10, id=100 + index, name=f"part{index}.jpg", mime_type="image/jpeg"
+            ),
+        )
+        for index in (1, 2)
+    ]
+    messages = []
+
+    async def report(stage, *_):
+        messages.append(stage)
+
+    files, cached = await copier._copy_media(
+        sources, SimpleNamespace(id=123), 456, 1, report
+    )
+
+    assert files == 2
+    assert cached is False
+    assert upload_started.is_set()
+    assert second_download_started.is_set()
+    assert sender.sends == 1
+    assert any("Downloading" in message for message in messages)
+    assert any("Uploading" in message for message in messages)
+    sent_files = sender.calls[0][0][1]
+    assert isinstance(sent_files, list)
+    assert len(sent_files) == 2
+
+
+def test_album_groups_keep_compatible_media_together():
+    handles = [SimpleNamespace(name=f"part-{index}") for index in range(4)]
+    sources = [
+        SimpleNamespace(file=SimpleNamespace(mime_type=mime_type))
+        for mime_type in (
+            "image/jpeg",
+            "video/mp4",
+            "application/pdf",
+            "application/zip",
+        )
+    ]
+
+    groups = PostCopier._album_groups(handles, sources)
+
+    assert [[index for index, _ in group] for group in groups] == [[0, 1], [2, 3]]
+
+
+def test_progress_line_has_visual_progress_bar():
+    assert PostCopier._progress_line("Uploading", 50, 100) == (
+        "Uploading\n[█████░░░░░] 50% (0.0 / 0.0 MiB)"
+    )
 
 
 def test_cleanup_preview_and_confirmed_cleanup(tmp_path):

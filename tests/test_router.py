@@ -52,3 +52,23 @@ async def test_bare_message_schedules_each_link_separately():
     router._schedule_links.assert_called_once_with(
         event, ["https://t.me/channel/10", "https://t.me/channel/20"]
     )
+
+
+@pytest.mark.asyncio
+async def test_progress_includes_source_link_and_visual_progress():
+    edits = []
+
+    async def edit(text, **_kwargs):
+        edits.append(text)
+
+    status = SimpleNamespace(edit=edit)
+    report = BotRouter._progress_reporter(
+        status, prefix="https://t.me/example_source/100"
+    )
+
+    await report("Downloading file 2/3", 50, 100)
+
+    assert len(edits) == 1
+    assert "https://t.me/example_source/100" in edits[0]
+    assert "Downloading file 2/3" in edits[0]
+    assert "[█████░░░░░] 50%" in edits[0]
