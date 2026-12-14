@@ -12,6 +12,7 @@ from pathlib import Path
 
 import psutil
 from telethon import events
+from telethon.tl import types
 from telethon.utils import get_peer_id
 
 from .links import (
@@ -217,22 +218,28 @@ class BotRouter:
 
     async def _copy_one(self, event, url, *, previous=None, ordinal=None):
         label = f"({ordinal[0]}/{ordinal[1]}) " if ordinal else ""
-        status = await event.reply(label + "Preparing source link…")
+        status_text = label + "Preparing source link…"
+        status = await event.reply(
+            status_text,
+            formatting_entities=self._status_entities(status_text),
+            parse_mode=None,
+        )
         header = "Source: provided post link\n"
+        source_url = None
         phase = "Source lookup"
         try:
             link = parse_post_link(url) if isinstance(url, str) else url
             source_url = self._post_url(link)
             header = f"{label}Source: {source_url}\n"
-            await status.edit(
-                header + "Looking up the post…", link_preview=False, parse_mode=None
+            await self._edit_status(
+                status, header + "Looking up the post…", source_url
             )
             peer, source = await self.copier.fetch(link)
-            await status.edit(
-                header + "Preparing transfer…", link_preview=False, parse_mode=None
+            await self._edit_status(
+                status, header + "Preparing transfer…", source_url
             )
             phase = "Transfer"
-            result = await self.copier.copy(
+            await self.copier.copy(
                 source,
                 peer,
                 event.chat_id,
@@ -241,24 +248,57 @@ class BotRouter:
                 source_url=source_url,
                 before_send=previous.wait if previous is not None else None,
             )
-            files = f" · {result.files} file(s)" if result.files else ""
-            cache = " · used cache" if result.cache_hit else ""
-            await status.edit(
-                header + f"Completed: copied {result.posts} post(s){files}{cache}.",
-                link_preview=False, parse_mode=None,
-            )
+            await self._delete_status(status)
         except asyncio.CancelledError:
-            await status.edit(
-                header + "Transfer cancelled.", link_preview=False, parse_mode=None
+            await self._edit_status(
+                status, header + "Transfer cancelled.", source_url
             )
             raise
         except Exception as exc:  # noqa: BLE001 - report remote API failures in-chat
             LOGGER.error("Post transfer failed during %s (%s)", phase, type(exc).__name__)
-            await status.edit(
+            await self._edit_status(
+                status,
                 header + f"{phase} failed ({type(exc).__name__}).\n"
                 + self._friendly_error(exc),
-                link_preview=False, parse_mode=None,
+                source_url,
             )
+
+    @staticmethod
+    def _status_entities(text, source_url=None):
+        entities = [
+            types.MessageEntityBlockquote(
+                offset=0,
+                length=len(text.encode("utf-16-le")) // 2,
+            )
+        ]
+        if source_url:
+            url_offset = text.find(source_url)
+            if url_offset >= 0:
+                entities.append(
+                    types.MessageEntityUrl(
+                        offset=len(text[:url_offset].encode("utf-16-le")) // 2,
+                        length=len(source_url.encode("utf-16-le")) // 2,
+                    )
+                )
+        return entities
+
+    async def _edit_status(self, status, text, source_url=None):
+        try:
+            await status.edit(
+                text,
+                formatting_entities=self._status_entities(text, source_url),
+                link_preview=False,
+                parse_mode=None,
+            )
+        except Exception:
+            LOGGER.debug("Could not update transfer status", exc_info=True)
+
+    @staticmethod
+    async def _delete_status(status):
+        try:
+            await status.delete()
+        except Exception:
+            LOGGER.debug("Could not delete completed transfer status", exc_info=True)
 
     @staticmethod
     def _post_url(link):
@@ -496,7 +536,14 @@ class BotRouter:
             try:
                 async with edit_lock:
                     if status is not None and text != last_stage:
-                        await status.edit(text, link_preview=False, parse_mode=None)
+                        await status.edit(
+                            text,
+                            formatting_entities=BotRouter._status_entities(
+                                text, prefix
+                            ),
+                            link_preview=False,
+                            parse_mode=None,
+                        )
                         last_stage = text
             except Exception:
                 LOGGER.debug("Could not refresh transfer progress", exc_info=True)

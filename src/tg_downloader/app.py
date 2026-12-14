@@ -12,6 +12,8 @@ from .router import BotRouter
 from .settings import ConfigurationError, Settings
 from .transfers import PostCopier
 
+FLOOD_SLEEP_THRESHOLD_SECONDS = 180
+
 
 def configure_logging():
     log_dir = Path("logs")
@@ -42,6 +44,7 @@ async def run(settings: Settings):
         user_session,
         settings.api_id,
         settings.api_hash,
+        flood_sleep_threshold=FLOOD_SLEEP_THRESHOLD_SECONDS,
         device_model="Post Copier",
         app_version="0.1.0",
     )
@@ -49,6 +52,7 @@ async def run(settings: Settings):
         StringSession(),
         settings.api_id,
         settings.api_hash,
+        flood_sleep_threshold=FLOOD_SLEEP_THRESHOLD_SECONDS,
         device_model="Post Copier Bot",
         app_version="0.1.0",
     )

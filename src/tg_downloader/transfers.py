@@ -186,16 +186,50 @@ class PostCopier:
         body = getattr(source, "message", None) or ""
         if not body:
             raise TransferError("This post has no text or downloadable media.")
-        if source_url:
-            body += f"\n\nSource: {source_url}"
+        body, entities = self._append_metadata(
+            body,
+            list(getattr(source, "entities", None) or []),
+            "Completed: copied 1 post(s).",
+            source_url,
+        )
         await self.sender.send_message(
             destination,
             body,
-            formatting_entities=getattr(source, "entities", None) or None,
+            formatting_entities=entities,
             link_preview=False,
             reply_to=reply_to,
             parse_mode=None,
         )
+
+    @staticmethod
+    def _append_metadata(body, entities, completion, source_url):
+        metadata = [completion] if completion else []
+        if source_url:
+            metadata.append(f"Source: {source_url}")
+        if not metadata:
+            return body, entities or None
+
+        separator = "\n\n" if body else ""
+        footer = "\n".join(metadata)
+        footer_offset = len((body + separator).encode("utf-16-le")) // 2
+        footer_length = len(footer.encode("utf-16-le")) // 2
+        result_entities = list(entities)
+        result_entities.append(
+            types.MessageEntityBlockquote(footer_offset, footer_length)
+        )
+        if source_url:
+            url_prefix = "\n".join(metadata[:-1])
+            if url_prefix:
+                url_prefix += "\n"
+            source_url_offset = footer_offset + len(
+                (url_prefix + "Source: ").encode("utf-16-le")
+            ) // 2
+            result_entities.append(
+                types.MessageEntityUrl(
+                    source_url_offset, len(source_url.encode("utf-16-le")) // 2
+                )
+            )
+        return body + separator + footer, result_entities
 
     async def _copy_media(
         self, sources, peer, destination, reply_to, progress, *,
@@ -208,12 +242,22 @@ class PostCopier:
             files, cache_hit, uploaded = await self._transfer_media(
                 media_sources, peer, destination, reply_to, progress
             )
+        completion = f"Completed: copied 1 post(s) · {files} file(s)"
+        if cache_hit:
+            completion += " · used cache"
+        completion += "."
         if before_send:
             if progress:
                 await progress("Ready · waiting for earlier links to finish…", 0, 0)
             await before_send()
         await self._send_uploaded_media(
-            uploaded, media_sources, destination, reply_to, progress, source_url
+            uploaded,
+            media_sources,
+            destination,
+            reply_to,
+            progress,
+            source_url,
+            completion=completion,
         )
         return files, cache_hit
 
@@ -422,7 +466,15 @@ class PostCopier:
         )
 
     async def _send_uploaded_media(
-        self, media, sources, destination, reply_to, progress, source_url=None
+        self,
+        media,
+        sources,
+        destination,
+        reply_to,
+        progress,
+        source_url=None,
+        *,
+        completion=None,
     ):
         if progress:
             await progress("Sending prepared media group…", 0, 0)
@@ -435,13 +487,20 @@ class PostCopier:
                 indexes = [index for index, _ in group]
                 files = [item for _, item in group]
                 captions = [getattr(sources[index], "message", "") or "" for index in indexes]
-                if source_url and source_caption_index in indexes:
+                entities = [
+                    list(getattr(sources[index], "entities", None) or [])
+                    for index in indexes
+                ]
+                if (source_url or completion) and source_caption_index in indexes:
                     caption_index = indexes.index(source_caption_index)
-                    caption = captions[caption_index]
-                    captions[caption_index] = (
-                        (f"{caption}\n\n" if caption else "") + f"Source: {source_url}"
+                    captions[caption_index], entities[caption_index] = (
+                        self._append_metadata(
+                            captions[caption_index],
+                            entities[caption_index],
+                            completion,
+                            source_url,
+                        )
                     )
-                entities = [getattr(sources[index], "entities", None) or [] for index in indexes]
                 await self.sender.send_file(
                     destination, files if len(files) > 1 else files[0],
                     caption=captions if len(files) > 1 else captions[0],
