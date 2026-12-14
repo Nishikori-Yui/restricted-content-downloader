@@ -32,17 +32,34 @@ START_TEXT = (
     "The source must be available to the account session configured by the owner."
 )
 HELP_TEXT = (
-    "Commands:\n"
-    "`/dl <URL ...>` — copy each listed post separately (or reply to a message containing a post URL).\n"
-    "`/bdl <first URL> <last URL>` — copy every post ID in the range from one chat, up to {max_batch} IDs.\n"
-    "`/status` — show active transfers.\n"
-    "`/cancel` — cancel this chat's active transfers.\n"
-    "`/killall` — cancel all active transfers.\n"
-    "`/stats` — show bot and host resource usage.\n"
-    "`/logs` — send the current log file.\n\n"
-    "`/cleanup` — preview persistent media cache cleanup.\n"
-    "`/cleanup confirm` — confirm the cleanup preview within 60 seconds.\n\n"
-    "You can also send a post URL directly. The source account must be able to open it."
+    "Download posts\n"
+    "`/dl <URL ...>` downloads each Telegram post link you include as a separate post, in link order. "
+    "You can also reply to a message containing a post link and send `/dl`.\n"
+    "`/bdl <first URL> <last URL>` downloads every post between two IDs in the same chat, up to {max_batch} posts.\n"
+    "You can also send one or more post links without a command.\n\n"
+    "Transfers\n"
+    "`/status` shows active transfers in this chat.\n"
+    "`/cancel` stops transfers in this chat.\n"
+    "`/killall` stops transfers across all chats.\n\n"
+    "Utilities\n"
+    "`/stats` shows resource usage.\n"
+    "`/logs` sends the current log.\n"
+    "`/cleanup` previews removable cached media.\n"
+    "`/cleanup confirm` confirms the preview within 60 seconds.\n\n"
+    "The owner account must have access to each source post."
+)
+
+BOT_COMMANDS = (
+    ("start", "Start the bot"),
+    ("help", "Show usage and commands"),
+    ("dl", "Download one or more post links"),
+    ("bdl", "Download a post ID range"),
+    ("status", "Show active transfers in this chat"),
+    ("cancel", "Cancel transfers in this chat"),
+    ("killall", "Cancel transfers in all chats"),
+    ("stats", "Show resource usage"),
+    ("logs", "Send the current log"),
+    ("cleanup", "Preview or confirm cache cleanup"),
 )
 
 

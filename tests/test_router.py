@@ -4,7 +4,18 @@ from unittest.mock import Mock
 import pytest
 from telethon.tl import types
 
-from tg_downloader.router import BotRouter
+from tg_downloader.router import HELP_TEXT, BotRouter
+
+
+def test_help_explains_link_lists_and_id_ranges_separately():
+    help_text = HELP_TEXT.format(max_batch=500)
+
+    assert "/dl <URL ...>" in help_text
+    assert "in link order" in help_text
+    assert "/bdl <first URL> <last URL>" in help_text
+    assert "up to 500 posts" in help_text
+    assert "/cancel` stops transfers in this chat" in help_text
+    assert "/killall` stops transfers across all chats" in help_text
 
 
 def test_format_id_list_compresses_consecutive_ranges():

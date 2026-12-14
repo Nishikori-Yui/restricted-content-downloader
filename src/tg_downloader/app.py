@@ -5,10 +5,10 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from telethon import TelegramClient
+from telethon import TelegramClient, functions, types
 from telethon.sessions import StringSession
 
-from .router import BotRouter
+from .router import BOT_COMMANDS, BotRouter
 from .settings import ConfigurationError, Settings
 from .transfers import PostCopier
 
@@ -73,6 +73,16 @@ async def run(settings: Settings):
         bot_identity = await sender.get_me()
         if not bot_identity or not bot_identity.bot:
             raise RuntimeError("TG_BOT_TOKEN did not start a bot account.")
+        await sender(
+            functions.bots.SetBotCommandsRequest(
+                scope=types.BotCommandScopeDefault(),
+                lang_code="",
+                commands=[
+                    types.BotCommand(command=command, description=description)
+                    for command, description in BOT_COMMANDS
+                ],
+            )
+        )
 
         copier = PostCopier(
             reader,

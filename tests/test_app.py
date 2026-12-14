@@ -11,6 +11,7 @@ async def test_clients_sleep_through_flood_waits_up_to_configured_threshold(
     tmp_path, monkeypatch
 ):
     created_clients = []
+    requests = []
 
     class FakeClient:
         def __init__(self, _session, _api_id, _api_hash, **kwargs):
@@ -43,6 +44,9 @@ async def test_clients_sleep_through_flood_waits_up_to_configured_threshold(
         async def disconnect(self):
             self.connected = False
 
+        async def __call__(self, request):
+            requests.append(request)
+
     monkeypatch.setattr(app, "TelegramClient", FakeClient)
     monkeypatch.setattr(app, "StringSession", lambda value=None: value or "bot-session")
     settings = SimpleNamespace(
@@ -60,6 +64,15 @@ async def test_clients_sleep_through_flood_waits_up_to_configured_threshold(
     await app.run(settings)
 
     assert len(created_clients) == 2
+    command_request = next(
+        request
+        for request in requests
+        if isinstance(request, app.functions.bots.SetBotCommandsRequest)
+    )
+    assert [command.command for command in command_request.commands] == [
+        "start", "help", "dl", "bdl", "status", "cancel", "killall",
+        "stats", "logs", "cleanup",
+    ]
     assert all(
         client.options["proxy"] == settings.proxy for client in created_clients
     )
