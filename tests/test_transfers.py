@@ -27,10 +27,14 @@ class Sender:
         self.sends = 0
         self.calls = []
         self.uploads = []
+        self.messages = []
 
     async def send_file(self, *args, **kwargs):
         self.sends += 1
         self.calls.append((args, kwargs))
+
+    async def send_message(self, *args, **kwargs):
+        self.messages.append((args, kwargs))
 
     async def upload_file(
         self, file, *, file_size, file_name, progress_callback=None
@@ -80,6 +84,10 @@ async def test_media_cache_is_reused_on_repeat_copy(tmp_path):
     assert second.cache_hit is True
     assert reader.downloads == 1
     assert sender.sends == 2
+    assert "Completed: copied 1 post(s) · 1 file(s)." in sender.calls[0][1]["caption"]
+    assert "Completed: copied 1 post(s) · 1 file(s) · used cache." in (
+        sender.calls[1][1]["caption"]
+    )
     assert (tmp_path / "123" / f"{42:020d}" / "manifest.json").is_file()
 
 
@@ -167,9 +175,38 @@ async def test_audio_title_is_uploaded_with_extension_and_source_caption(tmp_pat
 
     assert sender.uploads == ["A descriptive recording.mp3"]
     assert sender.calls[0][1]["caption"] == (
-        f"Audio caption\n\nSource: {source_url}"
+        "Audio caption\n\nCompleted: copied 1 post(s) · 1 file(s).\n"
+        f"Source: {source_url}"
     )
+    metadata_entities = sender.calls[0][1]["formatting_entities"]
+    assert isinstance(metadata_entities[0], types.MessageEntityBlockquote)
+    assert isinstance(metadata_entities[1], types.MessageEntityUrl)
     assert (tmp_path / "123" / f"{42:020d}" / "001_A descriptive recording.mp3").is_file()
+
+
+@pytest.mark.asyncio
+async def test_text_post_footer_is_quoted_and_source_link_remains_clickable(tmp_path):
+    sender = Sender()
+    copier = PostCopier(Reader(), sender, max_file_bytes=1024, media_dir=tmp_path)
+    original_entity = types.MessageEntityBold(offset=3, length=6)
+    source = SimpleNamespace(message="🌙 Sample", entities=[original_entity])
+    source_url = "https://t.me/example_source/100"
+
+    await copier._copy_text(source, 123, 456, source_url)
+
+    text = sender.messages[0][0][1]
+    entities = sender.messages[0][1]["formatting_entities"]
+    assert text == (
+        "🌙 Sample\n\nCompleted: copied 1 post(s).\n"
+        f"Source: {source_url}"
+    )
+    assert entities[0] is original_entity
+    footer = next(
+        entity for entity in entities if isinstance(entity, types.MessageEntityBlockquote)
+    )
+    assert footer.offset == len("🌙 Sample\n\n".encode("utf-16-le")) // 2
+    url = next(entity for entity in entities if isinstance(entity, types.MessageEntityUrl))
+    assert url.length == len(source_url.encode("utf-16-le")) // 2
 
 
 @pytest.mark.asyncio
@@ -179,8 +216,8 @@ async def test_album_adds_source_once_and_preserves_each_original_caption(
 ):
     sender = Sender()
     copier = PostCopier(Reader(), sender, max_file_bytes=1024, media_dir=tmp_path)
-    caption = "  Original caption\nwith formatting"
-    entities = [types.MessageEntityBold(offset=2, length=8)]
+    caption = "🌙 Original caption\nwith formatting"
+    entities = [types.MessageEntityBold(offset=3, length=8)]
     sources = [
         SimpleNamespace(
             message=caption if index == caption_index else "",
@@ -192,6 +229,7 @@ async def test_album_adds_source_once_and_preserves_each_original_caption(
         )
     ]
     source_url = "https://t.me/example_source/100"
+    completion = "Completed: copied 1 post(s) · 3 file(s) · used cache."
 
     await copier._send_uploaded_media(
         [object(), object(), object()],
@@ -200,6 +238,7 @@ async def test_album_adds_source_once_and_preserves_each_original_caption(
         1,
         None,
         source_url,
+        completion=completion,
     )
 
     captions = []
@@ -215,11 +254,28 @@ async def test_album_adds_source_once_and_preserves_each_original_caption(
         )
     expected = [source.message for source in sources]
     target = caption_index if caption_index is not None else 0
-    expected[target] += ("\n\n" if expected[target] else "") + f"Source: {source_url}"
+    separator = "\n\n" if expected[target] else ""
+    expected[target] += (
+        separator + f"{completion}\nSource: {source_url}"
+    )
     assert captions == expected
     assert sum(caption.count("Source:") for caption in captions) == 1
+    assert sum(caption.count("Completed:") for caption in captions) == 1
     if caption_index is not None:
-        assert sent_entities[caption_index] is entities
+        target_entities = sent_entities[caption_index]
+        assert target_entities[0] is entities[0]
+        blockquote = next(
+            entity for entity in target_entities
+            if isinstance(entity, types.MessageEntityBlockquote)
+        )
+        assert blockquote.offset == len(
+            (caption + separator).encode("utf-16-le")
+        ) // 2
+        url_entity = next(
+            entity for entity in target_entities
+            if isinstance(entity, types.MessageEntityUrl)
+        )
+        assert url_entity.length == len(source_url.encode("utf-16-le")) // 2
 
 
 @pytest.mark.asyncio

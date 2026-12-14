@@ -2,6 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from telethon.tl import types
 
 from tg_downloader.router import BotRouter
 
@@ -58,8 +59,8 @@ async def test_bare_message_schedules_each_link_separately():
 async def test_progress_includes_source_link_and_visual_progress():
     edits = []
 
-    async def edit(text, **_kwargs):
-        edits.append(text)
+    async def edit(text, **kwargs):
+        edits.append((text, kwargs))
 
     status = SimpleNamespace(edit=edit)
     report = BotRouter._progress_reporter(
@@ -69,6 +70,79 @@ async def test_progress_includes_source_link_and_visual_progress():
     await report("Downloading file 2/3", 50, 100)
 
     assert len(edits) == 1
-    assert "https://t.me/example_source/100" in edits[0]
-    assert "Downloading file 2/3" in edits[0]
-    assert "[█████░░░░░] 50%" in edits[0]
+    text, kwargs = edits[0]
+    assert "https://t.me/example_source/100" in text
+    assert "Downloading file 2/3" in text
+    assert "[█████░░░░░] 50%" in text
+    blockquote, url = kwargs["formatting_entities"]
+    assert isinstance(blockquote, types.MessageEntityBlockquote)
+    assert blockquote.length == len(text.encode("utf-16-le")) // 2
+    assert isinstance(url, types.MessageEntityUrl)
+    assert text.encode("utf-16-le")[url.offset * 2:(url.offset + url.length) * 2].decode(
+        "utf-16-le"
+    ) == "https://t.me/example_source/100"
+
+
+@pytest.mark.asyncio
+async def test_successful_transfer_deletes_status_and_keeps_it_quoted_during_work():
+    class Copier:
+        async def fetch(self, _link):
+            return object(), object()
+
+        async def copy(
+            self,
+            _source,
+            _peer,
+            _destination,
+            _reply_to,
+            *,
+            progress,
+            source_url,
+            before_send,
+        ):
+            assert source_url == "https://t.me/example_source/100"
+            await progress("Downloading file 1/1", 50, 100)
+            return SimpleNamespace(posts=1, files=1, cache_hit=False)
+
+    class Status:
+        def __init__(self):
+            self.edits = []
+            self.deleted = False
+
+        async def edit(self, text, **kwargs):
+            self.edits.append((text, kwargs))
+
+        async def delete(self):
+            self.deleted = True
+
+    class Event:
+        chat_id = 123
+        id = 456
+
+        def __init__(self):
+            self.status = Status()
+
+        async def reply(self, *_args, **_kwargs):
+            return self.status
+
+    router = BotRouter(SimpleNamespace(), Copier(), {123}, max_batch=500)
+    event = Event()
+
+    await router._copy_one(event, "https://t.me/example_source/100")
+
+    assert event.status.deleted
+    assert event.status.edits
+    assert all(
+        isinstance(kwargs["formatting_entities"][0], types.MessageEntityBlockquote)
+        for _, kwargs in event.status.edits
+    )
+    assert not any("Completed:" in text for text, _ in event.status.edits)
+
+
+@pytest.mark.asyncio
+async def test_status_cleanup_failure_does_not_fail_completed_transfer():
+    class Status:
+        async def delete(self):
+            raise RuntimeError("status cleanup unavailable")
+
+    await BotRouter._delete_status(Status())

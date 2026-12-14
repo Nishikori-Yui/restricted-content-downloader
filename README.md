@@ -9,6 +9,7 @@ The bot uses two Telegram clients: an owner user account reads the source post, 
 - Copy text and captions while preserving Telegram formatting.
 - Copy photos, videos, audio, documents, and media groups.
 - Show download and upload progress, including transferred and total bytes.
+- Wait automatically for Telegram flood limits up to 180 seconds before retrying a request.
 - Keep downloaded media in a structured persistent cache and reuse it on repeat requests.
 - Accept one or more post links in commands or message text, or a forwarded post.
 - Copy a message ID range with `/bdl` and report successful, failed, and skipped IDs when finished. Multiple URLs sent with `/dl` or as a plain message are copied separately.
